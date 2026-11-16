@@ -157,3 +157,120 @@ struct Test {
 ### Command
 [https://docs.rs/assert_cmd/latest/assert_cmd/cmd/struct.Command.html#method.assert](https://docs.rs/assert_cmd/latest/assert_cmd/cmd/struct.Command.html#method.assert)
 
+### `Some(ref mut ...)`
+
+refとref mutでパターンに参照を生成する:
+
+[https://doc.rust-jp.rs/book-ja/ch18-03-pattern-syntax.html](https://doc.rust-jp.rs/book-ja/ch18-03-pattern-syntax.html)
+
+## 自分の解答
+
+```rust
+pub fn run(config: Config) -> MyResult<()> {
+    let mut file = open(&config.in_file)
+        .map_err(|e| format!("{}: {}", config.in_file, e))?;
+    // out_fileは指定されないこともあるので、 Option で対応している
+    let mut out_file: Option<File> = None;
+    // configで指定されていた場合のみ、 File::create()する
+    if let Some(out_file_name) = config.out_file {
+        out_file = Some(File::create(&out_file_name)
+            .map_err(|e| format!("{:?}: {}", out_file_name, e))?);
+    }
+    let mut line = String::new();
+    let mut result: Vec<(i32, String)> = Vec::new();
+    let mut previous_line = String::new();
+    let mut tmp_count = 0;
+    loop {
+        let bytes = file.read_line(&mut line)?;
+        if bytes == 0 {
+            // 最初の行でない場合(=ファイルが空でない場合) ここでpushしておく
+            if !previous_line.is_empty() {
+                result.push((tmp_count, String::from(previous_line)));
+            }
+            break;
+        }
+
+        if previous_line.is_empty() { // 最初の行でない場合
+            previous_line = line.clone();
+        } else if line.trim_end() != previous_line.trim_end() { // 異なる行が出てきた場合
+            result.push((tmp_count, String::from(previous_line)));
+            tmp_count = 0;
+            previous_line = line.clone();
+        }
+
+        tmp_count += 1; // インクリメント
+
+        line.clear();
+    }
+
+    for x in &result {
+        // countが有効 or 無効によって 出力フォーマットを変える
+        if config.count {
+            // stdout か ファイル出力 か
+            match out_file {
+                Some(ref mut f) => write!(f, "{:>4} {}", x.0, x.1)?,
+                None            => print!("{:>4} {}", x.0, x.1)
+            }
+        } else {
+            // stdout か ファイル出力 か
+            match out_file {
+                Some(ref mut f) => write!(f, "{}", x.1)?,
+                None            => print!("{}", x.1)
+            }
+        }
+    }
+
+    Ok(())
+}
+```
+
+## 模範解答
+
+違い:
+- `out_file` が Optionでない。 `io::stdout()` を用いて標準出力も `out_file` に統一している
+  - 加えて、 `Box`を使用している (= ヒープに確保される)
+- `config.count` の場合分けのために `print` [クロージャ](https://doc.rust-jp.rs/rust-by-example-ja/fn/closures.html)を実装している
+  - 一時的なクロージャを用いることで、 DRY(Don't repeat yourself) に対応
+- ループの中でprintしている
+
+```rust
+pub fn run(config: Config) -> MyResult<()> {
+    let mut file = open(&config.in_file)
+        .map_err(|e| format!("{}: {}", config.in_file, e))?;
+    let mut out_file: Box<dyn Write> = match &config.out_file {
+        Some(out_name) => Box::new(File::create(out_name)?),
+        _ => Box::new(io::stdout()),
+    };
+    
+    let mut print = |count: u64, text: &str| -> MyResult<()> {
+        if count > 0 {
+            if config.count {
+                write!(out_file, "{:>4} {}", count, text)?;
+            } else {
+                write!(out_file, "{}", text)?;
+            }
+        };
+        Ok(())
+    };
+
+    let mut line = String::new();
+    let mut previous = String::new();
+    let mut count: u64= 0;
+    loop {
+        let bytes = file.read_line(&mut line)?;
+        if bytes == 0 {
+            break;
+        }
+        if line.trim_end() != previous.trim_end() {
+            print(count, &previous)?;
+            previous = line.clone();
+            count = 0;
+        }
+        count += 1;
+        line.clear();
+    }
+    print(count, &previous)?;
+    
+    Ok(())
+}
+```
