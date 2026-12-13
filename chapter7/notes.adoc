@@ -1,0 +1,345 @@
+= Chapter7 notes
+:source-highlighter: highlightjs
+:toc:
+:imagesdir: images
+
+== Findr
+* findコマンドのrust実装
+
+== 技術要素
+
+=== ■ enumとmatchの網羅性チェック
+* enumのmatchは全バリアントを網羅しないとコンパイルエラー
+
+[source,rust]
+----
+enum EntryType { Dir, File, Link }
+
+fn label(t: &EntryType) -> &'static str {
+    match t {
+        EntryType::Dir  => "ディレクトリ",
+        EntryType::File => "ファイル",
+        EntryType::Link => "リンク",
+    }
+}
+----
+
+=== ■  unreachable!マクロ
+* &strは取りうる値が無限にあるので, `_` がないとコンパイルエラー
+* unreachable!はメッセージを出力してパニックで終了
+* panic!との違いは, 「ここには到達し得ない」ことが読み手に伝わりやすいこと
+
+[source,rust]
+----
+fn to_type(s: &str) -> &'static str {
+    match s {
+        "d" => "Dir", "f" => "File", "l" => "Link",
+        _ => unreachable!("Invalid type: {}", s),
+    }
+}
+----
+
+=== ■  clapのpossible_values
+* 入力チェックをclapに任せられる
+
+[source,rust]
+----
+Arg::with_name("types").short("t").long("type")
+    .takes_value(true).multiple(true)
+    .possible_values(&["f", "d", "l"])
+----
+
+=== ■  正規表現
+* いわゆる正規表現
+  - .は任意の1文字 -> ドットは `\.` or `[.]`
+
+[source,rust]
+----
+let re = Regex::new(r".*[.]csv").unwrap();
+re.is_match("foo.csv");    // true
+re.is_match(".csv.foo");   // true
+
+let re = Regex::new(r"[.]csv$").unwrap();
+re.is_match(".csv.foo");   // false
+
+let re = Regex::new(r"^foo").unwrap();
+re.is_match("football");  // true
+re.is_match("hogefoot");  // false
+
+Regex::new("*.txt")  // Err
+----
+
+=== ■  collectで複数の値をまとめる
+* ① Optionのmap
+  - Someの場合, mapでOptionの値がvalsにバインドされて処理される (mapはOptionのメソッド)
+    ** into_iter()はVecの値をイテレーターに変換
+  - Noneの場合, mapは処理されず, 次のtransposeが処理される (transposeはOptionのメソッド)
+* ② イテレーターのmap
+  - イテレーターの各要素をi32に変換
+  - イテレーターのmapは遅延評価なので, この時点ではなにもしない
+  - 次のcollectのような取り出し時のはじめて評価する
+  - e.g. vals = {"1", "2", "abc"}
+    ** parseの戻り値は Result<T, T::Err>
+    ** "1": Ok(1), "2": Ok(2), "abc": Err(""parse err ..."")
+* ③ collect
+  - collectがmapに対して要素を要求 -> mapが1つ目の結果を返す, 2つ目の要素, 3つ目...
+  - 全要素が Ok なら, それをまとめたVecを作ってOkのResultを返す
+  - 1つでもErrがあったら, ErrのResultを返す
+* ①-2 Optionのmapの戻り値は Option
+  - inputがNoneの場合: None
+  - inputがSomeの場合: Some<Result<Vec<_>, _>> (collectの結果をOptionで包んだもの)
+* ④ transpose
+  - Option<Result> -> Result<Option> に内側と外側を入れ替える
+  - 入れ替え後
+    - Errの場合: `?` に引っかかり関数をリターン
+    - Okの場合(Noneも含む): Ok(Some) or Ok(None) を返す
+* ⑤ unwrap_or_default
+  - Resultの中身(つまり Option)を取り出す
+  - Someの場合: Vec<i32>
+  - Noneの場合: デフォルト
+
+[source,rust]
+----
+let v = input                                         // Option<Vec<&str>>
+    .map(|vals| vals.into_iter()                      // ①
+        .map(|s| s.parse::<i32>().map_err(|_| format!("Invalid \"{}\"", s))) // ②
+        .collect::<Result<Vec<_>, _>>())              // ③ Option<Result<Vec<i32>, String>>
+    .transpose()?                                     // ④ Result<Option<..>> を ? で開けて Option<Vec<i32>>
+    .unwrap_or_default();                             // ⑤ Vec<i32>
+----
+
+=== ■  walkdirによる再帰走査
+* root以下のファイル,ディレクトリ,リンクのイテレーターを返す
+  - リンクはその先をたどらずにリンクファイルとして返す
+* Errになるパターン
+  - ディレクトリパスが存在しない
+  - ディレクトリは存在するが読み込む権限がない場合
+    ** ディレクトリの中のファイルの権限は関係ない
+    ** ディレクトリのファイルリストを取得するだけでファイル自体は読み込まない
+
+[source,rust]
+----
+for entry in WalkDir::new(&root) {
+    match entry {                          // Result<DirEntry, walkdir::Error>
+        Err(e) => eprintln!("{}", e),
+        Ok(entry) => {
+            let ft = entry.file_type();
+            let kind = if ft.is_symlink() { "l" } else if ft.is_dir() { "d" } else { "f" };
+            println!("{} {}", kind, entry.path().display());
+        }
+    }
+}
+----
+
+=== ■  iterator::any
+* iterator::any : ひとつでもtrueならtrue
+* iterator::all : すべてtrueならtrue
+
+[source,rust]
+----
+let names = ["a.txt", "b.txt", "c.md"];
+names.iter().any(|n| n.ends_with(".txt"));   // true
+names.iter().all(|n| n.ends_with(".txt"));   // false
+
+// 空のとき:  any → false、all → true
+----
+
+=== ■  イテレータアダプタの連鎖
+* ① filter_map
+  - filter_mapは遅延評価, 戻り値はイテレータ
+    ** イテレータを返す関数: イテレータアダプタ -> **遅延評価**
+    ** イテレータから値を取り出す関数: 消費アダプタ -> イテレータアダプタに要素を要求
+  - Someの値を取り出したイテレータを返す (Noneは捨てられる)
+* ② filter
+  - filter_mapが返したイテレータの対して新しいフィルターを適用したイテレータを返す
+* ③ map
+  - mapのクロージャーを適用したイテレータを返す
+* ④ イテレータの要素をVecにまとめる
+  - to_uppercase() : &str -> String
+  - collectの結果: Vec<String>
+  
+[source,rust]
+----
+let want_ext = ".txt";
+let ext_filter = |name: &&str| name.ends_with(want_ext);   // 外の変数をキャプチャ
+
+let result = inputs.into_iter()        // Vec<Result<&str>>
+    .filter_map(|r| match r {          // ①  
+        Err(e) => { eprintln!("error: {}", e); None }  // filter_mapで捨てたい値はNoneにする
+        Ok(v) => Some(v),                              // filter_mapで残したい値はSomeにする
+    })
+    .filter(ext_filter)                // ② 
+    .map(|name| name.to_uppercase())   // ③
+    .collect::<Vec<_>>();
+----
+
+=== ■  条件付きコンパイル
+* #[cfg(...)]
+  - `windows`: Windows
+  - `unix`: Linux, MacOS, iOS, Android, *BSD
+  - `target_os=xxx`
+    ** windows, macos, linux, ios, ...
+* Cow
+  - into(): 戻り値に型にあわせて変換するメソッド
+  - format!の戻り値はString -> String.into() -> (実体だから) Cow::Owned
+  - nameは&str -> name.into() -> (借用だから) Cow::Borrowed
+
+[source,rust]
+----
+#[cfg(windows)]
+fn expected_file(name: &str) -> Cow<'_, str> {
+    format!("{}.windows", name).into()   // 新しく作った String → Cow::Owned
+}
+#[cfg(not(windows))]
+fn expected_file(name: &str) -> Cow<'_, str> {
+    name.into()                          // 借用したまま → Cow::Borrowed(コピーなし)
+}
+----
+
+　 +
+
+---
+== Source
+
+.main.rc
+[source,rust]
+----
+fn main() {
+    if let Err(e) = findr::get_args().and_then(findr::run) {
+        eprintln!("{}", e);
+        std::process::exit(1);
+    }
+}
+----
+
+.lib.rs
+[source,rust]
+----
+use crate::EntryType::*;
+use clap::{App, Arg};
+use regex::Regex;
+use std::error::Error;
+use walkdir::{DirEntry, WalkDir};
+
+type MyResult<T> = Result<T, Box<dyn Error>>;
+
+#[derive(Debug, Eq, PartialEq)]
+enum EntryType {
+    Dir,
+    File,
+    Link,
+}
+
+#[derive(Debug)]
+pub struct Config {
+    paths: Vec<String>,
+    names: Vec<Regex>,
+    entry_types: Vec<EntryType>,
+}
+
+pub fn get_args() -> MyResult<Config> {
+    let matches = App::new("findr")
+        .version("0.1.0")
+        .author("Hiromichi Iizuka <iizuka@eduam.com>")
+        .about("Rust find")
+        .arg(
+            Arg::with_name("paths")
+                .value_name("PATH")
+                .help("Search paths")
+                .default_value(".")
+                .multiple(true),
+        )
+        .arg(
+            Arg::with_name("names")
+                .value_name("NAME")
+                .short("n")
+                .long("name")
+                .help("Name")
+                .takes_value(true)
+                .multiple(true),
+        )
+        .arg(
+            Arg::with_name("types")
+                .value_name("TYPE")
+                .short("t")
+                .long("type")
+                .help("Entry type")
+                .possible_values(&["f", "d", "l"])
+                .multiple(true)
+                .takes_value(true),
+        )
+        .get_matches();
+
+    let names = matches
+        .values_of_lossy("names")
+        .map(|vals| {
+            vals.into_iter()
+                .map(|name| Regex::new(&name).map_err(|_| format!("Invalid --name \"{}\"", name)))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?
+        .unwrap_or_default();
+
+    let entry_types = matches
+        .values_of_lossy("types")
+        .map(|vals| {
+            vals.iter()
+                .map(|val| match val.as_str() {
+                    "d" => Dir,
+                    "f" => File,
+                    "l" => Link,
+                    _ => unreachable!("Invalid type"),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Ok(Config {
+        paths: matches.values_of_lossy("paths").unwrap(),
+        names,
+        entry_types,
+    })
+}
+
+pub fn run(config: Config) -> MyResult<()> {
+    let type_filter = |entry: &DirEntry| {
+        config.entry_types.is_empty()
+            || config
+                .entry_types
+                .iter()
+                .any(|entry_type| match entry_type {
+                    Link => entry.file_type().is_symlink(),
+                    Dir => entry.file_type().is_dir(),
+                    File => entry.file_type().is_file(),
+                })
+    };
+
+    let name_filter = |entry: &DirEntry| {
+        config.names.is_empty()
+            || config
+                .names
+                .iter()
+                .any(|re| re.is_match(&entry.file_name().to_string_lossy()))
+    };
+
+    for path in &config.paths {
+        let entries = WalkDir::new(path)
+            .into_iter()
+            .filter_map(|e| match e {
+                Err(e) => {
+                    eprintln!("{}", e);
+                    None
+                }
+                Ok(entry) => Some(entry),
+            })
+            .filter(type_filter)
+            .filter(name_filter)
+            .map(|entry| entry.path().display().to_string())
+            .collect::<Vec<_>>();
+
+        println!("{}", entries.join("\n"));
+    }
+
+    Ok(())
+}
+----
