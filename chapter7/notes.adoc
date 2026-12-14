@@ -5,6 +5,31 @@
 
 == Findr
 * findコマンドのrust実装
+* 実装するオプション
+  - `--name`: 検索対象を正規表現で指定 (e.g. find . -name ".*[.]csv")
+  - `--type`: f (ファイル), d (ディレクトリ), l (リンク)
++
+[source,bash]
+----
+$ ./target/debug/findr --help
+findr 0.1.0
+Hiromichi Iizuka <iizuka@eduam.com>
+Rust find
+
+USAGE:
+    findr [OPTIONS] [--] [PATH]...
+
+FLAGS:
+    -h, --help       Prints help information
+    -V, --version    Prints version information
+
+OPTIONS:
+    -n, --name <NAME>...    Name
+    -t, --type <TYPE>...    Entry type [possible values: f, d, l]
+
+ARGS:
+    <PATH>...    Search paths [default: .]
+----
 
 == 技術要素
 
@@ -41,12 +66,22 @@ fn to_type(s: &str) -> &'static str {
 
 === ■  clapのpossible_values
 * 入力チェックをclapに任せられる
+* possible_values()は有効な値を設定するだけ
+* 実際のチェック処理はget_matches()が設定内容に応じて行う
 
 [source,rust]
 ----
-Arg::with_name("types").short("t").long("type")
-    .takes_value(true).multiple(true)
-    .possible_values(&["f", "d", "l"])
+    .arg(
+        Arg::with_name("types")
+            .value_name("TYPE")
+            .short("t")
+            .long("type")
+            .help("Entry type")
+            .possible_values(&["f", "d", "l"])
+            .multiple(true)
+            .takes_value(true),
+    )
+    .get_matches();
 ----
 
 === ■  正規表現
@@ -91,8 +126,8 @@ Regex::new("*.txt")  // Err
 * ④ transpose
   - Option<Result> -> Result<Option> に内側と外側を入れ替える
   - 入れ替え後
-    - Errの場合: `?` に引っかかり関数をリターン
-    - Okの場合(Noneも含む): Ok(Some) or Ok(None) を返す
+    ** Errの場合: `?` に引っかかり関数をリターン
+    ** Okの場合(Noneも含む): Ok(Some) or Ok(None) を返す
 * ⑤ unwrap_or_default
   - Resultの中身(つまり Option)を取り出す
   - Someの場合: Vec<i32>
@@ -104,7 +139,7 @@ let v = input                                         // Option<Vec<&str>>
     .map(|vals| vals.into_iter()                      // ①
         .map(|s| s.parse::<i32>().map_err(|_| format!("Invalid \"{}\"", s))) // ②
         .collect::<Result<Vec<_>, _>>())              // ③ Option<Result<Vec<i32>, String>>
-    .transpose()?                                     // ④ Result<Option<..>> を ? で開けて Option<Vec<i32>>
+    .transpose()?                                     // ④ 
     .unwrap_or_default();                             // ⑤ Vec<i32>
 ----
 
@@ -146,17 +181,20 @@ names.iter().all(|n| n.ends_with(".txt"));   // false
 
 === ■  イテレータアダプタの連鎖
 * ① filter_map
+  - フィルター+変換
   - filter_mapは遅延評価, 戻り値はイテレータ
-    ** イテレータを返す関数: イテレータアダプタ -> **遅延評価**
-    ** イテレータから値を取り出す関数: 消費アダプタ -> イテレータアダプタに要素を要求
   - Someの値を取り出したイテレータを返す (Noneは捨てられる)
 * ② filter
+  - フィルターのみ
   - filter_mapが返したイテレータの対して新しいフィルターを適用したイテレータを返す
 * ③ map
   - mapのクロージャーを適用したイテレータを返す
 * ④ イテレータの要素をVecにまとめる
   - to_uppercase() : &str -> String
   - collectの結果: Vec<String>
+* 備考
+  - イテレータを返す関数: イテレータアダプタ -> **遅延評価**
+  - イテレータから値を取り出す関数: 消費アダプタ -> イテレータアダプタに要素を要求
   
 [source,rust]
 ----
